@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Run Installer
+Comment=Start the JMI installer wizard
+Exec=sh -c "cd \\"\\$(dirname \\"\\$0\\")\\" && exec bash launchers/run.sh" %k
+Icon=utilities-terminal
+Terminal=true

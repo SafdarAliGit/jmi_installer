@@ -1,0 +1,46 @@
+# ---- Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+pip-wheel-metadata/
+
+# ---- secrets / local settings (never commit)
+.env
+.env.*
+*.pfx
+*.p12
+*.pem
+*.key
+secret.key
+django.key
+*.token
+
+# ---- editors / OS
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- logs
+*.log
+logs/
+
+# ---- this project
+# build/ holds SOURCE (build_*.sh/.ps1, build_payload.py, *.spec, *.iss, entry.py): only ignore generated parts
+build/out/
+build/lib/
+build/bdist.*/
+build/__pycache__/
+dist/

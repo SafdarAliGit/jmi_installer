@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jmi-installer"
+version = "1.0.0"
+description = "Offline installer / upgrader / uninstaller for the AI Job Market Intelligence project and its Control Board"
+requires-python = ">=3.11"
+dependencies = ["PySide6-Essentials>=6.7", "psutil>=6.0", "platformdirs>=4.2", "tomli-w>=1.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pyinstaller>=6.10", "pip", "wheel", "setuptools"]
+
+[project.scripts]
+jmi-setup = "jmi_installer.wizard.main:main"
+
+[tool.setuptools.packages.find]
+include = ["jmi_installer*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

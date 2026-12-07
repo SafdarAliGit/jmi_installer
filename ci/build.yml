@@ -1,0 +1,131 @@
+# GitHub Actions workflow for a workspace containing the three independent projects side by side:
+#   jobmarketintel/  jmi_desktop_control/  jmi_installer/
+# Windows artefacts can only be produced on a Windows runner (PyInstaller / Inno Setup do not cross-compile).
+name: build
+on: [push, workflow_dispatch]
+jobs:
+  test:
+    strategy: { matrix: { os: [ubuntu-24.04, windows-2022] } }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Django project
+        working-directory: jobmarketintel
+        run: |
+          uv venv --python 3.12 && uv pip install -e ".[dev]" && uv run python -m spacy download en_core_web_sm
+          cd frontend && npm ci && npm test && npm run build && cd ..
+          uv run pytest -q
+      - name: Control Board
+        working-directory: jmi_desktop_control
+        env: { QT_QPA_PLATFORM: offscreen }
+        run: uv venv --python 3.12 && uv pip install -e ".[dev]" && uv run pytest -q
+      - name: Installer unit tests
+        working-directory: jmi_installer
+        run: uv venv --python 3.12 && uv pip install -e ".[dev]" && uv run pytest -q
+  package-linux:
+    needs: test
+    runs-on: ubuntu-24.04
+    defaults: { run: { working-directory: jmi_installer } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: uv python install 3.12 && uv venv --python 3.12 && uv pip install -e ".[dev]"
+      - run: source .venv/bin/activate && build/build_linux.sh --portable-glibc   # runs on any distro with glibc >= 2.28
+      - run: source .venv/bin/activate && pytest -q --run-installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            jmi_installer/build/out/linux/*.AppImage
+            jmi_installer/build/out/linux/*.deb
+            jmi_installer/build/out/linux/*.sha256
+            jmi_installer/build/out/linux/SHA256SUMS
+  package-windows:
+    needs: test
+    runs-on: windows-2022
+    defaults: { run: { working-directory: jmi_installer } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: uv venv --python 3.12; uv pip install -e ".[dev]"
+      # signing: store a base64 .pfx in the SIGN_PFX_BASE64 secret and its password in SIGN_PASSWORD
+      - name: Build (signed when a certificate secret is configured)
+        env: { SIGN_PFX_BASE64: "${{ secrets.SIGN_PFX_BASE64 }}", SIGN_PASSWORD: "${{ secrets.SIGN_PASSWORD }}" }
+        run: |
+          .venv\Scripts\Activate.ps1
+          if ($env:SIGN_PFX_BASE64) { [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\sign.pfx", [Convert]::FromBase64String($env:SIGN_PFX_BASE64)); $env:SIGN_PFX = "$env:RUNNER_TEMP\sign.pfx" }
+          powershell -ExecutionPolicy Bypass -File build\build_windows.ps1
+      - run: .venv\Scripts\Activate.ps1; pytest -q --run-installer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            jmi_installer/build/out/windows/*.exe
+            jmi_installer/build/out/windows/*.sha256
+            jmi_installer/build/out/windows/SHA256SUMS
+
+  # ---- the real artefacts on clean machines (nothing pre-installed: no Python, no Qt, no compilers)
+  clean-linux:
+    needs: package-linux
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ "ubuntu:20.04", "ubuntu:22.04", "ubuntu:24.04", "debian:11", "debian:12", "fedora:41",
+                 "rockylinux:8", "opensuse/leap:15.6" ]
+    container: { image: "${{ matrix.image }}" }
+    env: { JMI_ADMIN_PASSWORD: "Clean-Machine-2026!", APPIMAGE_EXTRACT_AND_RUN: "1" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: linux, path: pkg }
+      - name: Checksums
+        run: cd pkg && sha256sum -c SHA256SUMS
+      - name: Headless install from the AppImage
+        run: |
+          chmod +x pkg/*.AppImage
+          pkg/*.AppImage --headless --portable /opt/jmi --admin-user admin --no-shortcuts --stop-after
+          grep -q '"current_version"' /opt/jmi/install.json && ! grep -q '"incomplete": true' /opt/jmi/install.json
+      - name: Backup, diagnostics, uninstall
+        run: |
+          /opt/jmi/control/venv/bin/python -m jmi_installer --portable /opt/jmi --backup --keep 3
+          /opt/jmi/control/venv/bin/python -m jmi_installer --portable /opt/jmi --diagnostics /tmp/diag.zip
+          pkg/*.AppImage --uninstall --headless --portable /opt/jmi
+          test ! -d /opt/jmi/venvs && test -f /opt/jmi/data/jmi.sqlite3
+      - name: .deb dependencies resolve (Debian / Ubuntu)
+        if: startsWith(matrix.image, 'ubuntu') || startsWith(matrix.image, 'debian')
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ./pkg/*.deb && test -x /usr/bin/jmi-setup
+
+  clean-windows:
+    needs: package-windows
+    strategy: { fail-fast: false, matrix: { os: [windows-2022, windows-2025] } }
+    runs-on: ${{ matrix.os }}
+    env: { JMI_ADMIN_PASSWORD: "Clean-Machine-2026!" }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: pkg }
+      - name: Silent install of the real setup.exe
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem pkg\*.exe | Select-Object -First 1
+          $p = Start-Process $exe.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',
+               '/JMIARGS="--headless --admin-user admin --no-shortcuts --no-autostart --stop-after"' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "setup exit code $($p.ExitCode)" }
+          $st = Get-Content "$env:LOCALAPPDATA\JobMarketIntel\install.json" | ConvertFrom-Json
+          if (-not $st.current_version -or $st.incomplete) { throw "installation incomplete: $($st | ConvertTo-Json)" }
+          if (Test-Path "$env:LOCALAPPDATA\JobMarketIntel\setup\payload") { throw "bundled payload was not removed" }
+          Get-ScheduledTask -TaskName "JobMarketIntel Backup*"
+      - name: Silent uninstall
+        shell: pwsh
+        run: |
+          $u = Get-ChildItem "$env:LOCALAPPDATA\JobMarketIntel\unins*.exe" | Select-Object -First 1
+          Start-Process $u.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep 5
+          if (Test-Path "$env:LOCALAPPDATA\JobMarketIntel\runtime") { throw "runtime still present" }
+          if (Get-ScheduledTask -TaskName "JobMarketIntel Backup*" -ErrorAction SilentlyContinue) { throw "backup task left behind" }

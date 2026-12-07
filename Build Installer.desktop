@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Build Installer
+Comment=Build the installer packages into build/out/
+Exec=sh -c "cd \\"\\$(dirname \\"\\$0\\")\\" && exec bash launchers/build.sh" %k
+Icon=utilities-terminal
+Terminal=true
